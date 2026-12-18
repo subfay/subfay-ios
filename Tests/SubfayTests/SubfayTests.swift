@@ -271,7 +271,7 @@ final class SubfayTests: XCTestCase {
         server.standard()
         server.on("POST", "/iap/validate") { request in
             let valid = request.body?["transactionId"] as? String == "good"
-            return (200, ["success": true, "data": ["isValid": valid, "errorMessage": valid ? NSNull() : "Refunded"]], [:])
+            return (200, ["success": true, "data": ["isValid": valid, "errorMessage": valid ? NSNull() as Any : "Refunded" as Any]], [:])
         }
         store.current = [
             StoreTransaction(id: "good", originalId: "good", productId: "pro_monthly"),

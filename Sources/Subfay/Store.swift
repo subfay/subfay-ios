@@ -71,9 +71,7 @@ public final class StoreKit2Store: StoreBridge {
         } catch {
             throw SubfayError.storeError(message: error.localizedDescription)
         }
-        lock.lock()
-        for product in found { productCache[product.id] = product }
-        lock.unlock()
+        locked { for product in found { productCache[product.id] = product } }
         return found.map(Self.map)
     }
 
@@ -138,9 +136,7 @@ public final class StoreKit2Store: StoreBridge {
     }
 
     public func finish(transactionId: String) async {
-        lock.lock()
-        let tx = open.removeValue(forKey: transactionId)
-        lock.unlock()
+        let tx = locked { open.removeValue(forKey: transactionId) }
         await tx?.finish()
     }
 
@@ -158,18 +154,20 @@ public final class StoreKit2Store: StoreBridge {
     }
 
     private func product(for id: String) async throws -> Product {
-        lock.lock()
-        let cached = productCache[id]
-        lock.unlock()
-        if let cached = cached { return cached }
+        if let cached = locked({ productCache[id] }) { return cached }
         _ = try await products(for: [id])
-        lock.lock()
-        defer { lock.unlock() }
-        guard let product = productCache[id] else {
+        guard let product = locked({ productCache[id] }) else {
             throw SubfayError.storeError(
                 message: "The App Store has no product '\(id)'. Check the product id and that it is ready for sale in App Store Connect.")
         }
         return product
+    }
+
+    /// Synchronous so the lock is never held across an await.
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
     }
 
     private func remember(_ verification: VerificationResult<Transaction>) -> StoreTransaction {
@@ -186,9 +184,7 @@ public final class StoreKit2Store: StoreBridge {
             verified = false
         }
         let id = String(transaction.id)
-        lock.lock()
-        open[id] = transaction
-        lock.unlock()
+        locked { open[id] = transaction }
         return StoreTransaction(
             id: id,
             originalId: String(transaction.originalID),
