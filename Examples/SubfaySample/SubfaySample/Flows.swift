@@ -28,7 +28,7 @@ struct ConfigureFlow: View {
                 }
                 let url = baseURL.trimmingCharacters(in: .whitespaces)
                 let done = await log.run("configure(\(sandbox ? "sandbox" : "production"))") {
-                    Subfay.configure(
+                    try Subfay.configure(
                         apiKey: apiKey,
                         environment: sandbox ? .sandbox : .production,
                         options: ConfigOptions(logLevel: .debug, baseURL: url.isEmpty ? nil : url)
@@ -89,8 +89,11 @@ struct EntitlementsFlow: View {
             ActionButton("Sync from server") {
                 await log.run("syncEntitlements()") { try await Subfay.syncEntitlements() }
             }
-            Text("Premium content")
-                .requiresEntitlement(key)
+            if live?.contains(key.trimmingCharacters(in: .whitespaces)) == true {
+                Label("Premium content unlocked", systemImage: "lock.open")
+            } else {
+                Label("Premium content locked", systemImage: "lock")
+            }
         }
         .onReceive(Subfay.entitlementsPublisher.receive(on: DispatchQueue.main)) { live = $0 }
     }
