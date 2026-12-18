@@ -122,6 +122,10 @@ Use the `pk_test_` key with `.sandbox`:
 try Subfay.configure(apiKey: "pk_test_…", environment: .sandbox)
 ```
 
+## Sample app
+
+`Examples/SubfaySample` is a SwiftUI app that runs each Subfay flow on its own screen. See [its README](Examples/SubfaySample/README.md).
+
 ## Upgrading from 1.0
 
 - `configure` now throws: it refuses secret keys and a key for the other environment.

@@ -1,0 +1,25 @@
+name: Sample app
+
+# Builds Examples/SubfaySample for the iOS Simulator so changes to the SDK or the
+# sample that break compilation show up on the PR. This is a build check only:
+# it does not run the app or make purchases.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  build-ios-sample:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Xcode version
+        run: xcodebuild -version
+      - name: Build sample for iOS Simulator
+        run: |
+          xcodebuild build \
+            -project Examples/SubfaySample/SubfaySample.xcodeproj \
+            -scheme SubfaySample \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO
