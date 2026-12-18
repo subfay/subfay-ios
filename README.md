@@ -97,6 +97,10 @@ let entitlements = try await Subfay.getEntitlements()
 print("User has: \(entitlements)")
 ```
 
+## Sample app
+
+`Examples/SubfaySample` is a SwiftUI app that runs each Subfay flow on its own screen. See [its README](Examples/SubfaySample/README.md).
+
 ## Advanced Usage
 
 ### Observe Entitlement Changes
