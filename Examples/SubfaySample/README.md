@@ -12,7 +12,7 @@ try the SDK step by step and copy the code you need.
 | --- | --- | --- |
 | Configure | `Subfay.configure(apiKey:environment:options:)` with a publishable key | Works |
 | Identify | `identify(externalUserId:)`, `getCurrentCustomer()`, `logout()` | Works (identify is local in this SDK version) |
-| Entitlements | `getEntitlements()`, `hasEntitlement(_:)`, `syncEntitlements()`, `entitlementsPublisher`, `requiresEntitlement` | Works |
+| Entitlements | `getEntitlements()`, `hasEntitlement(_:)`, `syncEntitlements()`, `entitlementsPublisher` | Works |
 | Paywall / offerings | Show the offering set up in the dashboard | Not yet available in this SDK |
 | Purchase | StoreKit 2 purchase, then server-side check | Not yet available in this SDK |
 | Restore | Restore past purchases | Not yet available in this SDK |
@@ -27,7 +27,7 @@ in as soon as the SDK adds these calls.
    The project uses the Subfay package from this repository (`../..`).
 2. Put your **publishable** key (`pk_...`) in `SubfaySample/SampleConfig.swift`.
    Never put a secret key (`sk_...`) in an app.
-3. Pick a simulator or device and press Run. The app targets iOS 16.
+3. Pick a simulator or device and press Run. The app targets iOS 16. It needs the Subfay 2.0 SDK (iOS 15+).
 
 ## Dashboard setup
 
@@ -42,9 +42,3 @@ in as soon as the SDK adds these calls.
 Subfay's server checks every purchase with Apple and decides which entitlements
 a customer has. The app only asks the server and shows the answer. Do not
 unlock content from what the device says alone.
-
-## Known gap
-
-In this SDK version entitlements are read from `{baseURL}/entitlements/{id}`,
-while the Subfay API serves them under `/iap/entitlements/{id}`. Until the SDK
-is updated, the Entitlements screen may get an error from the live API.
