@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift version
+        run: swift --version
+      - name: Build and test (macOS)
+        run: swift test
+      - name: Build for iOS, tvOS and watchOS
+        run: |
+          set -o pipefail
+          for platform in "iOS Simulator" "tvOS Simulator" "watchOS Simulator"; do
+            echo "::group::$platform"
+            xcodebuild build -scheme Subfay -destination "generic/platform=$platform" -skipPackagePluginValidation | tail -n 25
+            echo "::endgroup::"
+          done
