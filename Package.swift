@@ -16,6 +16,7 @@ let package = Package(
         ),
     ],
     targets: [
-        .target(name: "Subfay")
+        .target(name: "Subfay"),
+        .testTarget(name: "SubfayTests", dependencies: ["Subfay"])
     ]
 )
