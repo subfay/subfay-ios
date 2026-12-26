@@ -97,6 +97,22 @@ let entitlements = try await Subfay.getEntitlements()
 print("User has: \(entitlements)")
 ```
 
+### 4. Name the user in store purchases
+
+This SDK does not run store transactions. When you start one with StoreKit 2,
+pass `Subfay.getStoreAccountToken()`, so Apple's own notifications tell Subfay
+whose purchase it is:
+
+```swift
+let token = try Subfay.getStoreAccountToken() // throws before identify()
+let result = try await product.purchase(options: [.appAccountToken(token)])
+```
+
+Validate the transaction through your server (`POST /iap/validate`) **before**
+you call `transaction.finish()`. Start listening to `Transaction.updates` at app
+start and check `Transaction.unfinished`, so a purchase interrupted by a crash or
+a lost connection is validated on the next launch.
+
 ## Advanced Usage
 
 ### Observe Entitlement Changes

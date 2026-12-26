@@ -13,7 +13,7 @@ public final class Subfay {
     // MARK: - Configuration
 
     private var configuration: Configuration?
-    private var apiClient: APIClient?
+    var apiClient: APIClient?
     private var cacheManager: CacheManager?
 
     /// Configure the SDK with API credentials
@@ -52,18 +52,10 @@ public final class Subfay {
 
         SubfayLogger.shared.log("Identifying user: \(externalUserId)", level: .debug)
 
-        let customer = Customer(
-            id: UUID().uuidString,
-            externalId: externalUserId,
-            email: nil,
-            displayName: nil
-        )
-
-        shared.currentCustomer = customer
-        shared.cacheManager?.saveCustomer(customer)
+        let customer = try await shared.authenticate(externalUserId: externalUserId)
 
         // Fetch entitlements after identification
-        try await shared.syncEntitlements()
+        try await syncEntitlements()
 
         return customer
     }
@@ -72,6 +64,22 @@ public final class Subfay {
     /// - Returns: The current customer, or nil if not identified
     public static func getCurrentCustomer() -> Customer? {
         return shared.currentCustomer ?? shared.cacheManager?.loadCustomer()
+    }
+
+    /// The value to put into a store purchase so Apple's own notifications name
+    /// the user: StoreKit 2's `.appAccountToken(_:)`. It is the Subfay customer
+    /// id and holds no personal data.
+    /// - Throws: `SubfayError.authenticationError` if no customer is identified
+    public static func getStoreAccountToken() throws -> UUID {
+        try shared.ensureConfigured()
+
+        // Older versions cached a made-up customer id, with no token next to it.
+        guard shared.cacheManager?.loadToken() != nil,
+              let customer = getCurrentCustomer(),
+              let token = UUID(uuidString: customer.id) else {
+            throw SubfayError.authenticationError(message: "No customer identified. Call identify() first.")
+        }
+        return token
     }
 
     /// Logout the current user
@@ -157,6 +165,48 @@ public final class Subfay {
         }
     }
 
+    private func authenticate(externalUserId: String) async throws -> Customer {
+        guard let apiClient = apiClient, let cacheManager = cacheManager else {
+            throw SubfayError.invalidConfiguration(message: "API client not initialized")
+        }
+
+        let (customer, token) = try await apiClient.identify(
+            externalUserId: externalUserId,
+            deviceId: cacheManager.deviceId()
+        )
+
+        // Another user's entitlements must not leak into this one.
+        if Subfay.getCurrentCustomer()?.externalId != externalUserId {
+            cacheManager.clearAll()
+            entitlementsSubject.send([])
+        }
+
+        currentCustomer = customer
+        cacheManager.saveSession(customer, token: token)
+        return customer
+    }
+
+    /// Runs with the cached token; identifies again if it is missing or rejected (it expires).
+    private func requestEntitlements(_ apiClient: APIClient, customer: Customer) async throws -> [String] {
+        guard let cacheManager = cacheManager else {
+            throw SubfayError.invalidConfiguration(message: "Cache not initialized")
+        }
+
+        if let token = cacheManager.loadToken() {
+            do {
+                return try await apiClient.fetchEntitlements(token: token, deviceId: cacheManager.deviceId())
+            } catch SubfayError.serverError(statusCode: 401, _) {
+                SubfayLogger.shared.log("Customer token rejected; identifying again", level: .debug)
+            }
+        }
+
+        _ = try await authenticate(externalUserId: customer.externalId)
+        guard let token = cacheManager.loadToken() else {
+            throw SubfayError.authenticationError(message: "No customer identified")
+        }
+        return try await apiClient.fetchEntitlements(token: token, deviceId: cacheManager.deviceId())
+    }
+
     private func fetchEntitlementsFromServer(customer: Customer) async throws -> [String] {
         guard let apiClient = apiClient else {
             throw SubfayError.invalidConfiguration(message: "API client not initialized")
@@ -164,9 +214,7 @@ public final class Subfay {
 
         SubfayLogger.shared.log("Fetching entitlements from server", level: .debug)
 
-        let entitlements = try await apiClient.fetchEntitlements(
-            externalCustomerId: customer.externalId
-        )
+        let entitlements = try await requestEntitlements(apiClient, customer: customer)
 
         // Update cache
         cacheManager?.saveEntitlements(entitlements)
@@ -223,10 +271,9 @@ public enum Environment {
 
     var baseURL: String {
         switch self {
-        case .production:
+        // Same host: the backend reads the environment from the key (pk_test_ / pk_live_).
+        case .production, .sandbox:
             return "https://api.subfay.com"
-        case .sandbox:
-            return "https://sandbox-api.subfay.com"
         }
     }
 }
@@ -274,25 +321,59 @@ internal class APIClient {
     private let configuration: Configuration
     private let session: URLSession
 
-    init(configuration: Configuration) {
+    init(configuration: Configuration, sessionConfiguration config: URLSessionConfiguration = .default) {
         self.configuration = configuration
 
-        let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = configuration.options.timeout
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.session = URLSession(configuration: config)
     }
 
-    func fetchEntitlements(externalCustomerId: String) async throws -> [String] {
+    /// Returns the backend's customer and the token that authorises their requests.
+    func identify(externalUserId: String, deviceId: String) async throws -> (Customer, token: String) {
+        let body = try JSONEncoder().encode(["externalId": externalUserId, "deviceId": deviceId])
+        let identity: Identity = try await send("POST", "/customers/identify", deviceId: deviceId, body: body)
+
+        let customer = Customer(
+            id: identity.customerId,
+            externalId: externalUserId,
+            email: nil,
+            displayName: nil
+        )
+        return (customer, token: identity.token)
+    }
+
+    func fetchEntitlements(token: String, deviceId: String) async throws -> [String] {
+        let entitlements: [Entitlement] = try await send(
+            "GET", "/customers/me/entitlements", deviceId: deviceId, token: token
+        )
+
+        // An overlapping renewal arrives as two grants of the same key.
+        var seen = Set<String>()
+        return entitlements.filter { $0.isActive && seen.insert($0.key).inserted }.map { $0.key }
+    }
+
+    private func send<T: Decodable>(
+        _ method: String,
+        _ path: String,
+        deviceId: String,
+        token: String? = nil,
+        body: Data? = nil
+    ) async throws -> T {
         let baseURL = configuration.options.baseURL ?? configuration.environment.baseURL
-        let urlString = "\(baseURL)/entitlements/\(externalCustomerId)"
+        let urlString = baseURL + path
 
         guard let url = URL(string: urlString) else {
             throw SubfayError.invalidConfiguration(message: "Invalid URL: \(urlString)")
         }
 
         var request = URLRequest(url: url)
-        request.httpMethod = "GET"
+        request.httpMethod = method
+        request.httpBody = body
+        request.setValue(deviceId, forHTTPHeaderField: "X-Device-Id")
+        if let token = token {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         request.setValue(configuration.apiKey, forHTTPHeaderField: "X-API-Key")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Subfay/iOS/1.0.0", forHTTPHeaderField: "User-Agent")
@@ -311,18 +392,21 @@ internal class APIClient {
             )
         }
 
-        let apiResponse = try JSONDecoder().decode(EntitlementsResponse.self, from: data)
-        return apiResponse.data.entitlements
+        return try JSONDecoder().decode(Envelope<T>.self, from: data).data
     }
 
-    private struct EntitlementsResponse: Codable {
-        let success: Bool
-        let data: EntitlementsData
+    private struct Envelope<T: Decodable>: Decodable {
+        let data: T
     }
 
-    private struct EntitlementsData: Codable {
+    private struct Identity: Decodable {
         let customerId: String
-        let entitlements: [String]
+        let token: String
+    }
+
+    private struct Entitlement: Decodable {
+        let key: String
+        let isActive: Bool
     }
 }
 
@@ -334,6 +418,8 @@ internal class CacheManager {
 
     private enum Keys {
         static let customer = "subfay_customer"
+        static let token = "subfay_token"
+        static let deviceId = "subfay_device_id"
         static let entitlements = "subfay_entitlements"
         static let lastSync = "subfay_last_sync"
     }
@@ -342,10 +428,25 @@ internal class CacheManager {
         self.configuration = configuration
     }
 
-    func saveCustomer(_ customer: Customer) {
+    func saveSession(_ customer: Customer, token: String) {
         if let encoded = try? JSONEncoder().encode(customer) {
             userDefaults.set(encoded, forKey: Keys.customer)
+            userDefaults.set(token, forKey: Keys.token)
         }
+    }
+
+    func loadToken() -> String? {
+        return userDefaults.string(forKey: Keys.token)
+    }
+
+    /// The backend binds the token to a device, so this id outlives logout.
+    func deviceId() -> String {
+        if let existing = userDefaults.string(forKey: Keys.deviceId) {
+            return existing
+        }
+        let id = UUID().uuidString
+        userDefaults.set(id, forKey: Keys.deviceId)
+        return id
     }
 
     func loadCustomer() -> Customer? {
@@ -375,6 +476,7 @@ internal class CacheManager {
 
     func clearAll() {
         userDefaults.removeObject(forKey: Keys.customer)
+        userDefaults.removeObject(forKey: Keys.token)
         userDefaults.removeObject(forKey: Keys.entitlements)
         userDefaults.removeObject(forKey: Keys.lastSync)
     }
@@ -414,7 +516,7 @@ internal class SubfayLogger {
 #if canImport(SwiftUI)
 import SwiftUI
 
-@available(iOS 13.0, macOS 10.15, *)
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 extension View {
     /// Show content only if user has the specified entitlement
     public func requiresEntitlement(_ key: String) -> some View {
@@ -422,7 +524,7 @@ extension View {
     }
 }
 
-@available(iOS 13.0, macOS 10.15, *)
+@available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *)
 private struct EntitlementModifier: ViewModifier {
     let entitlementKey: String
     @State private var hasEntitlement = false
